@@ -47,5 +47,6 @@ else
   git -C "$SRC" remote set-url origin "$REPO_URL"   # don't keep the token on disk
 fi
 
-DISCORD_TOKEN="$DISCORD_TOKEN" DEV_GUILD_ID="$DEV_GUILD_ID" "$SRC/deploy/install.sh" < /dev/null
+export DISCORD_TOKEN DEV_GUILD_ID
+"$SRC/deploy/install.sh" < /dev/null
 echo "=== Done: $(date) ==="

@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Helper for managing HamShopBot on a VPS. Installed to /usr/local/bin/hamshop.
+set -euo pipefail
+
+APP="hamshopbot"
+INSTALL_DIR="__INSTALL_DIR__"
+SRC_DIR="__SRC_DIR__"
+SERVICE_USER="__SERVICE_USER__"
+
+need_root() { [[ $EUID -eq 0 ]] || exec sudo "$0" "$@"; }
+
+usage() {
+  cat <<EOF
+Usage: hamshop <command>
+
+  logs       watch the bot's log live (Ctrl+C to exit)
+  status     show whether the bot is running
+  start      start the bot
+  stop       stop the bot
+  restart    restart the bot
+  update     download the latest code and restart
+  backup     save your shop data to a .tar.gz in the current folder
+  token      change the bot token
+  uninstall  remove the bot from this machine
+EOF
+}
+
+cmd="${1:-help}"
+case "$cmd" in
+  logs)
+    journalctl -u "$APP" -f -n 50 --no-pager
+    ;;
+  status)
+    systemctl status "$APP" --no-pager || true
+    ;;
+  start|stop|restart)
+    need_root "$@"
+    systemctl "$cmd" "$APP"
+    echo "✔ $cmd done"
+    ;;
+  update)
+    need_root "$@"
+    if [[ -d "$SRC_DIR/.git" ]]; then
+      owner="$(stat -c %U "$SRC_DIR")"
+      echo "Pulling latest code into $SRC_DIR…"
+      sudo -u "$owner" git -C "$SRC_DIR" pull --ff-only
+    else
+      echo "! $SRC_DIR isn't a git checkout; reinstalling from it as-is."
+    fi
+    exec "$SRC_DIR/deploy/install.sh"
+    ;;
+  backup)
+    need_root "$@"
+    stamp="$(date +%Y-%m-%d-%H%M)"
+    out="$PWD/hamshop-backup-$stamp.tar.gz"
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    mkdir -p "$tmp/data"
+    # Copy the database safely even while the bot is running.
+    if [[ -f "$INSTALL_DIR/data/shop.db" ]]; then
+      "$INSTALL_DIR/.venv/bin/python" - "$INSTALL_DIR/data/shop.db" "$tmp/data/shop.db" <<'PY'
+import sqlite3, sys
+src, dst = sqlite3.connect(sys.argv[1]), sqlite3.connect(sys.argv[2])
+src.backup(dst)
+dst.close(); src.close()
+PY
+    fi
+    [[ -d "$INSTALL_DIR/data/images" ]] && cp -a "$INSTALL_DIR/data/images" "$tmp/data/"
+    tar -czf "$out" -C "$tmp" data
+    [[ -n "${SUDO_USER:-}" ]] && chown "$SUDO_USER:" "$out"
+    echo "✔ Backup saved to $out"
+    echo "  To restore: sudo hamshop stop && sudo tar -xzf $(basename "$out") -C $INSTALL_DIR"
+    echo "              && sudo chown -R $SERVICE_USER: $INSTALL_DIR/data && sudo hamshop start"
+    ;;
+  token)
+    need_root "$@"
+    read -rsp "New bot token (hidden): " token; echo
+    token="$(echo "$token" | tr -d '[:space:]')"
+    [[ -n "$token" ]] || { echo "✘ No token entered."; exit 1; }
+    [[ "$token" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "✘ That doesn't look like a bot token."; exit 1; }
+    if grep -q '^DISCORD_TOKEN=' "$INSTALL_DIR/.env"; then
+      sed -i "s|^DISCORD_TOKEN=.*|DISCORD_TOKEN=$token|" "$INSTALL_DIR/.env"
+    else
+      echo "DISCORD_TOKEN=$token" >> "$INSTALL_DIR/.env"
+    fi
+    systemctl restart "$APP"
+    echo "✔ Token updated and bot restarted. Check it with: hamshop logs"
+    ;;
+  uninstall)
+    need_root "$@"
+    read -rp "Remove HamShopBot from this machine? [y/N] " yn
+    [[ "$yn" =~ ^[Yy] ]] || exit 0
+    systemctl disable --now "$APP" 2>/dev/null || true
+    rm -f "/etc/systemd/system/$APP.service"
+    systemctl daemon-reload 2>/dev/null || true
+    read -rp "Also delete your shop data (products, orders) in $INSTALL_DIR/data? [y/N] " yn
+    if [[ "$yn" =~ ^[Yy] ]]; then
+      rm -rf "$INSTALL_DIR"
+    else
+      find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name data -exec rm -rf {} +
+      echo "Kept your data in $INSTALL_DIR/data"
+    fi
+    userdel "$SERVICE_USER" 2>/dev/null || true
+    rm -f /usr/local/bin/hamshop
+    echo "✔ Uninstalled."
+    ;;
+  help|-h|--help|*)
+    usage
+    ;;
+esac

@@ -20,16 +20,67 @@ Buttons keep working after the bot restarts.
 2. **Invite it.** *OAuth2 → URL Generator*: tick the `bot` and `applications.commands` scopes, then these
    bot permissions: *Manage Channels, Manage Roles, View Channels, Send Messages, Embed Links,
    Attach Files, Read Message History*. Open the generated URL and add the bot to your server.
-3. **Install and run** (Python 3.10+):
+3. **Run it** using one of the options below.
 
-   ```bash
-   pip install -r requirements.txt
-   cp .env.example .env        # then put your token in .env
-   python -m shopbot
-   ```
+### Option A: VPS with one command (recommended)
 
-   Put your server ID in `DEV_GUILD_ID` so slash commands show up right away
-   (right-click your server icon → *Copy Server ID*; needs Developer Mode turned on in Discord settings).
+Works on any Ubuntu 22.04+ or Debian 12+ VPS (DigitalOcean, Hetzner, Vultr, OVH, Contabo, …).
+SSH into the server and run:
+
+```bash
+sudo apt-get update && sudo apt-get install -y git
+git clone https://github.com/dukkkkkkkk/HamShopBot.git
+cd HamShopBot
+sudo ./deploy/install.sh
+```
+
+The installer asks for your bot token (and checks it with Discord), plus your server ID if you have one.
+It then sets the bot up as a background service that **starts on boot and restarts itself if it
+crashes**. When it says `bot is online!`, you're done.
+
+Manage the bot with the `hamshop` command:
+
+| Command | What it does |
+| --- | --- |
+| `hamshop logs` | Watch the bot's log live (Ctrl+C to exit) |
+| `hamshop status` | Is it running? |
+| `hamshop restart` | Restart the bot (also `start` / `stop`) |
+| `hamshop update` | Download the latest code and restart. Your products and orders are kept. |
+| `hamshop backup` | Save products, orders and images to a `.tar.gz` |
+| `hamshop token` | Change the bot token |
+| `hamshop uninstall` | Remove the bot (asks before deleting your data) |
+
+Where things live: code in `/opt/hamshopbot`, token in `/opt/hamshopbot/.env`,
+shop data in `/opt/hamshopbot/data`. The bot runs as its own locked-down `hamshop` user.
+
+> If your GitHub repo is private, `git clone` will ask you to log in. Use your GitHub username and a
+> [personal access token](https://github.com/settings/tokens) as the password.
+
+### Option B: Docker
+
+If your server already has Docker:
+
+```bash
+git clone https://github.com/dukkkkkkkk/HamShopBot.git && cd HamShopBot
+cp .env.example .env && nano .env          # paste your token
+docker compose up -d --build
+docker compose logs -f                     # watch the logs
+```
+
+To update, run `git pull && docker compose up -d --build`. Data is kept in the `shopdata` Docker volume.
+
+### Option C: Run it on your own computer
+
+Needs Python 3.10+:
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env        # then put your token in .env
+python -m shopbot
+```
+
+**Tip:** set `DEV_GUILD_ID` to your server ID so slash commands show up straight away; otherwise they can
+take up to an hour (right-click your server icon → *Copy Server ID*; needs Developer Mode turned on in Discord settings).
 
 ## Using it
 
@@ -79,4 +130,7 @@ shopbot/
   money.py       price parsing and formatting
   cogs/admin.py  /shopconfig and /product commands
   cogs/shop.py   /cart
+deploy/
+  install.sh     VPS installer (systemd service)
+  hamshop        the `hamshop` management command
 ```

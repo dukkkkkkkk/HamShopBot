@@ -50,4 +50,10 @@ def main() -> None:
     data_dir = Path(os.getenv("DATA_DIR", "data"))
 
     bot = ShopBot(data_dir, int(guild_id) if guild_id else None)
-    bot.run(token, root_logger=True)
+    try:
+        bot.run(token, root_logger=True)
+    except discord.LoginFailure:
+        raise SystemExit(
+            "Discord rejected the bot token. Get a new one (Developer Portal → Bot → Reset Token) "
+            "and update DISCORD_TOKEN in .env (on a VPS install: run `hamshop token`)."
+        ) from None

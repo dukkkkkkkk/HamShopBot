@@ -30,8 +30,8 @@ command -v apt-get >/dev/null || die "This installer supports Ubuntu/Debian (apt
 # ------------------------------------------------------------------ packages
 step "Installing system packages"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq python3 python3-venv python3-pip rsync curl ca-certificates >/dev/null
+apt-get -o DPkg::Lock::Timeout=600 update -qq
+apt-get -o DPkg::Lock::Timeout=600 install -y -qq python3 python3-venv python3-pip rsync curl ca-certificates >/dev/null
 ok "python3, venv, rsync, curl"
 
 python3 - <<'PY' || die "Python 3.10 or newer is required (you have $(python3 --version 2>&1)). Use Ubuntu 22.04+ / Debian 12+, or Docker."

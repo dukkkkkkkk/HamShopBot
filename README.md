@@ -53,6 +53,12 @@ Manage the bot with the `hamshop` command:
 Where things live: code in `/opt/hamshopbot`, token in `/opt/hamshopbot/.env`,
 shop data in `/opt/hamshopbot/data`. The bot runs as its own locked-down `hamshop` user.
 
+**Even easier: install while creating the server.** Most providers have a *Startup script*, *User data* or
+*Cloud-init* box on the create page. Open [`deploy/startup-script.sh`](deploy/startup-script.sh), fill in
+your token at the top, and paste the whole file into that box. The bot installs itself on first boot
+(2–5 minutes). Follow along with `sudo tail -f /var/log/hamshopbot-install.log`. Providers keep a copy of
+that text, so run `hamshop token` afterwards to switch to a fresh token.
+
 > If your GitHub repo is private, `git clone` will ask you to log in. Use your GitHub username and a
 > [personal access token](https://github.com/settings/tokens) as the password.
 

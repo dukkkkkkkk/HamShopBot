@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +58,32 @@ CREATE TABLE IF NOT EXISTS orders (
     total_cents INTEGER NOT NULL,
     status      TEXT    NOT NULL DEFAULT 'pending',
     channel_id  INTEGER,
-    created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    number         INTEGER,            -- per-server order number shown to people (#1, #2, ...)
+    discount_code  TEXT,
+    discount_cents INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS discounts (
+    guild_id        INTEGER NOT NULL,
+    code            TEXT    NOT NULL,   -- stored upper-case
+    kind            TEXT    NOT NULL CHECK (kind IN ('percent', 'fixed')),
+    value           INTEGER NOT NULL,   -- percent (1-100) or cents
+    max_uses        INTEGER,            -- NULL = unlimited
+    uses            INTEGER NOT NULL DEFAULT 0,
+    min_order_cents INTEGER NOT NULL DEFAULT 0,
+    expires_at      INTEGER,            -- unix timestamp, NULL = never
+    once_per_user   INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (guild_id, code)
+);
+
+-- The discount code a customer has applied to their cart.
+CREATE TABLE IF NOT EXISTS cart_discounts (
+    guild_id INTEGER NOT NULL,
+    user_id  INTEGER NOT NULL,
+    code     TEXT    NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
 );
 """
 
@@ -78,6 +104,11 @@ MIGRATIONS = {
         "ping_role_id": "INTEGER",
         "min_order_cents": "INTEGER NOT NULL DEFAULT 0",
         "min_order_items": "INTEGER NOT NULL DEFAULT 0",
+    },
+    "orders": {
+        "number": "INTEGER",
+        "discount_code": "TEXT",
+        "discount_cents": "INTEGER NOT NULL DEFAULT 0",
     },
 }
 PRODUCT_FIELDS = {"name", "description", "price_cents", "image_path", "image_url", "stock"}
@@ -103,6 +134,8 @@ class Database:
             for name, definition in columns.items():
                 if name not in existing:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+        # Orders from before per-server numbering keep their old ID as their number.
+        self.conn.execute("UPDATE orders SET number = id WHERE number IS NULL")
 
     # ---------------------------------------------------------------- settings
 
@@ -235,6 +268,9 @@ class Database:
             self.conn.execute(
                 "DELETE FROM cart_items WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
             )
+            self.conn.execute(
+                "DELETE FROM cart_discounts WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+            )
 
     def minimum_problem(self, guild_id: int, cart: list[dict[str, Any]]) -> str | None:
         """Explain why the cart is below the server's minimum order, or None if it's fine."""
@@ -259,6 +295,139 @@ class Database:
     def cart_total(cart: list[dict[str, Any]]) -> int:
         return sum(item["price_cents"] * item["quantity"] for item in cart)
 
+    # --------------------------------------------------------------- discounts
+
+    @staticmethod
+    def normalize_code(code: str) -> str:
+        return code.strip().upper()
+
+    def create_discount(
+        self,
+        guild_id: int,
+        code: str,
+        kind: str,
+        value: int,
+        max_uses: int | None = None,
+        min_order_cents: int = 0,
+        expires_at: int | None = None,
+        once_per_user: bool = False,
+    ) -> None:
+        try:
+            with self.conn:
+                self.conn.execute(
+                    "INSERT INTO discounts (guild_id, code, kind, value, max_uses, min_order_cents,"
+                    " expires_at, once_per_user) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        guild_id,
+                        self.normalize_code(code),
+                        kind,
+                        value,
+                        max_uses,
+                        min_order_cents,
+                        expires_at,
+                        int(once_per_user),
+                    ),
+                )
+        except sqlite3.IntegrityError:
+            raise ValueError(f"A code called `{self.normalize_code(code)}` already exists.") from None
+
+    def get_discount(self, guild_id: int, code: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM discounts WHERE guild_id = ? AND code = ?", (guild_id, self.normalize_code(code))
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_discounts(self, guild_id: int) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM discounts WHERE guild_id = ? ORDER BY code", (guild_id,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_discount(self, guild_id: int, code: str) -> bool:
+        code = self.normalize_code(code)
+        with self.conn:
+            cur = self.conn.execute("DELETE FROM discounts WHERE guild_id = ? AND code = ?", (guild_id, code))
+            self.conn.execute("DELETE FROM cart_discounts WHERE guild_id = ? AND code = ?", (guild_id, code))
+        return cur.rowcount > 0
+
+    def get_cart_code(self, guild_id: int, user_id: int) -> str | None:
+        row = self.conn.execute(
+            "SELECT code FROM cart_discounts WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+        ).fetchone()
+        return row["code"] if row else None
+
+    def set_cart_code(self, guild_id: int, user_id: int, code: str | None) -> None:
+        with self.conn:
+            if code is None:
+                self.conn.execute(
+                    "DELETE FROM cart_discounts WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+                )
+            else:
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO cart_discounts (guild_id, user_id, code) VALUES (?, ?, ?)",
+                    (guild_id, user_id, self.normalize_code(code)),
+                )
+
+    def code_unusable_reason(self, discount: dict[str, Any] | None, user_id: int, code: str) -> str | None:
+        """Why this code can't be used by this user at all (missing, expired, used up), else None."""
+        if not discount:
+            return f"`{self.normalize_code(code)}` isn't a valid code."
+        if discount["expires_at"] is not None and discount["expires_at"] <= time.time():
+            return f"`{discount['code']}` has expired."
+        if discount["max_uses"] is not None and discount["uses"] >= discount["max_uses"]:
+            return f"`{discount['code']}` has been used up."
+        if discount["once_per_user"]:
+            used = self.conn.execute(
+                "SELECT 1 FROM orders WHERE guild_id = ? AND user_id = ? AND discount_code = ?"
+                " AND status != 'cancelled' LIMIT 1",
+                (discount["guild_id"], user_id, discount["code"]),
+            ).fetchone()
+            if used:
+                return f"You've already used `{discount['code']}`."
+        return None
+
+    @staticmethod
+    def discount_amount(discount: dict[str, Any], subtotal: int) -> int:
+        if discount["kind"] == "percent":
+            amount = (subtotal * discount["value"] + 50) // 100
+        else:
+            amount = discount["value"]
+        return max(0, min(amount, subtotal))
+
+    def cart_discount(self, guild_id: int, user_id: int, cart: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """The applied code and what it takes off, or None if no code is applied.
+
+        Returns {"code", "amount", "problem", "unusable"}. When there's a problem
+        the amount is 0. "unusable" means the code can never work for this cart
+        (expired, used up...) rather than e.g. the cart being too small.
+        """
+        code = self.get_cart_code(guild_id, user_id)
+        if not code:
+            return None
+        discount = self.get_discount(guild_id, code)
+        reason = self.code_unusable_reason(discount, user_id, code)
+        if reason:
+            return {"code": code, "amount": 0, "problem": reason, "unusable": True}
+        subtotal = self.cart_total(cart)
+        if subtotal < discount["min_order_cents"]:
+            currency = self.currency(guild_id)
+            need = format_price(discount["min_order_cents"] - subtotal, currency)
+            return {
+                "code": code,
+                "amount": 0,
+                "problem": f"Add **{need}** more to use `{code}` "
+                f"(needs a {format_price(discount['min_order_cents'], currency)} order).",
+                "unusable": False,
+            }
+        return {"code": code, "amount": self.discount_amount(discount, subtotal), "problem": None, "unusable": False}
+
+    def _release_code(self, order: dict[str, Any]) -> None:
+        if order.get("discount_code"):
+            self.conn.execute(
+                "UPDATE discounts SET uses = uses - 1 WHERE guild_id = ? AND code = ? AND uses > 0",
+                (order["guild_id"], order["discount_code"]),
+            )
+
     # ------------------------------------------------------------------ orders
 
     def checkout(self, guild_id: int, user_id: int) -> dict[str, Any]:
@@ -276,6 +445,16 @@ class Database:
                     f"Only **{left}** of **{item['name']}** left in stock. "
                     "Lower the amount in your cart and try again."
                 )
+        discount = self.cart_discount(guild_id, user_id, cart)
+        if discount and discount["problem"]:
+            if discount["unusable"]:
+                self.set_cart_code(guild_id, user_id, None)
+                raise CheckoutError(
+                    f"{discount['problem']} I've removed it from your cart. "
+                    "Press **Checkout** again to order without it."
+                )
+            raise CheckoutError(f"{discount['problem']} Or remove the code to check out without it.")
+
         items = [
             {
                 "product_id": i["product_id"],
@@ -285,7 +464,9 @@ class Database:
             }
             for i in cart
         ]
-        total = self.cart_total(cart)
+        subtotal = self.cart_total(cart)
+        discount_cents = discount["amount"] if discount else 0
+        code = discount["code"] if discount else None
         with self.conn:
             for item in cart:
                 if item["stock"] is not None:
@@ -293,12 +474,23 @@ class Database:
                         "UPDATE products SET stock = stock - ? WHERE id = ?",
                         (item["quantity"], item["product_id"]),
                     )
+            if code:
+                self.conn.execute(
+                    "UPDATE discounts SET uses = uses + 1 WHERE guild_id = ? AND code = ?", (guild_id, code)
+                )
+            number = self.conn.execute(
+                "SELECT COALESCE(MAX(number), 0) + 1 FROM orders WHERE guild_id = ?", (guild_id,)
+            ).fetchone()[0]
             cur = self.conn.execute(
-                "INSERT INTO orders (guild_id, user_id, items_json, total_cents) VALUES (?, ?, ?, ?)",
-                (guild_id, user_id, json.dumps(items), total),
+                "INSERT INTO orders (guild_id, user_id, items_json, total_cents, number, discount_code,"
+                " discount_cents) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (guild_id, user_id, json.dumps(items), subtotal - discount_cents, number, code, discount_cents),
             )
             self.conn.execute(
                 "DELETE FROM cart_items WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+            )
+            self.conn.execute(
+                "DELETE FROM cart_discounts WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
             )
         return self.get_order(cur.lastrowid)
 
@@ -309,6 +501,7 @@ class Database:
             return
         with self.conn:
             self._restock(order)
+            self._release_code(order)
             for item in order["items"]:
                 if self.get_product(item["product_id"]):
                     self.conn.execute(
@@ -317,6 +510,11 @@ class Database:
                         " DO UPDATE SET quantity = quantity + excluded.quantity",
                         (order["guild_id"], order["user_id"], item["product_id"], item["quantity"]),
                     )
+            if order["discount_code"]:
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO cart_discounts (guild_id, user_id, code) VALUES (?, ?, ?)",
+                    (order["guild_id"], order["user_id"], order["discount_code"]),
+                )
             self.conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
 
     def _restock(self, order: dict[str, Any]) -> None:
@@ -328,8 +526,14 @@ class Database:
 
     def get_order(self, order_id: int) -> dict[str, Any] | None:
         row = self.conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
-        if not row:
-            return None
+        return self._order(row) if row else None
+
+    def list_orders(self, guild_id: int) -> list[dict[str, Any]]:
+        rows = self.conn.execute("SELECT * FROM orders WHERE guild_id = ? ORDER BY id", (guild_id,)).fetchall()
+        return [self._order(r) for r in rows]
+
+    @staticmethod
+    def _order(row: sqlite3.Row) -> dict[str, Any]:
         order = dict(row)
         order["items"] = json.loads(order.pop("items_json"))
         return order
@@ -339,12 +543,28 @@ class Database:
             self.conn.execute("UPDATE orders SET channel_id = ? WHERE id = ?", (channel_id, order_id))
 
     def set_order_status(self, order_id: int, status: str) -> dict[str, Any] | None:
-        """Change status. Cancelling a pending order puts its stock back."""
+        """Change status. Cancelling a pending order puts its stock and code use back."""
         order = self.get_order(order_id)
         if not order:
             return None
         with self.conn:
             if status == "cancelled" and order["status"] == "pending":
                 self._restock(order)
+                self._release_code(order)
             self.conn.execute("UPDATE orders SET status = ? WHERE id = ?", (status, order_id))
         return self.get_order(order_id)
+
+    def reset_orders(self, guild_id: int) -> list[dict[str, Any]]:
+        """Delete every order in this server so numbering starts again at #1.
+
+        Pending orders give their stock and discount-code uses back first.
+        Returns the deleted orders (so their ticket channels can be cleaned up).
+        """
+        orders = self.list_orders(guild_id)
+        with self.conn:
+            for order in orders:
+                if order["status"] == "pending":
+                    self._restock(order)
+                    self._release_code(order)
+            self.conn.execute("DELETE FROM orders WHERE guild_id = ?", (guild_id,))
+        return orders

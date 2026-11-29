@@ -25,6 +25,8 @@ class ShopBot(commands.Bot):
         self.add_dynamic_items(ui.ProductButton, ui.ShopButton, ui.OrderButton)
         await self.load_extension("shopbot.cogs.admin")
         await self.load_extension("shopbot.cogs.shop")
+        await self.load_extension("shopbot.cogs.discounts")
+        await self.load_extension("shopbot.cogs.orders")
 
         if self.dev_guild_id:
             guild = discord.Object(id=self.dev_guild_id)

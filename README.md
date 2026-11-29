@@ -100,6 +100,9 @@ take up to an hour (right-click your server icon → *Copy Server ID*; needs Dev
 | `/product delete` | Delete a product and its posted cards. |
 | `/product list` | List products with IDs, prices and stock. |
 | `/product post` | Post one product card, or leave `product` empty to post **all** products plus a **View cart** button. |
+| `/discount create` | Make a discount code: % or fixed amount off, with optional max uses, minimum order, expiry in days and once-per-customer. |
+| `/discount list` / `/discount delete` | See codes (with how often each was used) or remove one. |
+| `/orders reset` | Delete **all** orders so numbering starts again at #1 (handy after testing). Asks you to confirm, gives back stock and code uses held by pending orders, and can delete the old ticket channels. |
 
 Slash command text can't contain line breaks, so type `\n` in descriptions and payment info to start a new line.
 
@@ -107,13 +110,14 @@ Slash command text can't contain line breaks, so type `\n` in descriptions and p
 
 | Command | What it does |
 | --- | --- |
-| `/cart` | View your cart, check out, or empty it. |
+| `/cart` | View your cart, enter a discount code, check out, or empty it. |
 
 ### Example
 
 ```
 /shopconfig staff_role:@Staff ticket_category:Orders payment_info:PayPal: you@example.com\nSend a screenshot after paying
 /shopconfig ping_role:@Sellers min_order:5.00
+/discount create code:SUMMER10 type:Percentage amount:10 expires_in_days:30
 /product add name:Meta pvp kit price:1.49 description:blast protection boots image:<upload>
 /product post channel:#shop
 ```
@@ -137,6 +141,8 @@ shopbot/
   money.py       price parsing and formatting
   cogs/admin.py  /shopconfig and /product commands
   cogs/shop.py   /cart
+  cogs/discounts.py  /discount commands
+  cogs/orders.py     /orders reset
 deploy/
   install.sh     VPS installer (systemd service)
   hamshop        the `hamshop` management command

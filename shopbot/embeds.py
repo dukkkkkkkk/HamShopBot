@@ -56,6 +56,7 @@ def cart_embed(
     currency: str,
     user: discord.abc.User,
     minimum_note: str | None = None,
+    discount: dict[str, Any] | None = None,
 ) -> discord.Embed:
     embed = discord.Embed(title="🛒 Your cart", color=discord.Color.blurple())
     embed.set_author(name=user.display_name, icon_url=user.display_avatar.url)
@@ -72,7 +73,16 @@ def cart_embed(
             f"**{item['quantity']}×** {item['name']} — {format_price(line_total, currency)}"
         )
     embed.description = _truncate("\n".join(lines), 4000)
-    embed.add_field(name="Total", value=f"**{format_price(total, currency)}**")
+    if discount:
+        embed.add_field(name="Subtotal", value=format_price(total, currency))
+        if discount["problem"]:
+            embed.add_field(name=f"🏷️ Code {discount['code']}", value=f"Not applied: {discount['problem']}")
+        else:
+            embed.add_field(
+                name=f"🏷️ Code {discount['code']}", value=f"-{format_price(discount['amount'], currency)}"
+            )
+        total -= discount["amount"]
+    embed.add_field(name="Total", value=f"**{format_price(total, currency)}**", inline=not discount)
     if minimum_note:
         embed.add_field(name="⚠️ Minimum order", value=minimum_note, inline=False)
     return embed
@@ -83,7 +93,7 @@ def order_embed(
 ) -> discord.Embed:
     status = order["status"]
     embed = discord.Embed(
-        title=f"Order #{order['id']}",
+        title=f"Order #{order['number']}",
         color=STATUS_COLORS.get(status, discord.Color.greyple()),
     )
     lines = [
@@ -91,6 +101,12 @@ def order_embed(
         for i in order["items"]
     ]
     embed.description = _truncate("\n".join(lines), 4000)
+    if order.get("discount_cents"):
+        subtotal = order["total_cents"] + order["discount_cents"]
+        embed.add_field(name="Subtotal", value=format_price(subtotal, currency))
+        embed.add_field(
+            name=f"🏷️ Code {order['discount_code']}", value=f"-{format_price(order['discount_cents'], currency)}"
+        )
     embed.add_field(name="Total", value=f"**{format_price(order['total_cents'], currency)}**")
     embed.add_field(name="Customer", value=f"<@{order['user_id']}>")
     embed.add_field(name="Status", value=STATUS_LABELS.get(status, status))

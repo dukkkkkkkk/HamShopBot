@@ -90,6 +90,9 @@ take up to an hour (right-click your server icon → *Copy Server ID*; needs Dev
 
 ## Using it
 
+📖 **New here? Read the [user guide](GUIDE.md)**: shop setup step by step, products, handling orders,
+discount codes and troubleshooting.
+
 ### Admin commands (need *Manage Server*)
 
 | Command | What it does |

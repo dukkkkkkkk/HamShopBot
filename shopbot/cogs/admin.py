@@ -79,24 +79,60 @@ class Admin(commands.Cog):
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.describe(
         staff_role="Role that can see order tickets and mark them completed",
+        ping_role="Role to ping when an order is placed (defaults to the staff role)",
         ticket_category="Category where order ticket channels are created",
         log_channel="Channel where new orders and updates are logged",
         currency="Currency symbol shown before prices, e.g. $ or €",
         payment_info="Shown in every order ticket, e.g. 'PayPal: you@example.com'. Use \\n for new lines.",
+        min_order="Minimum order total, e.g. 5.00 (0 = no minimum)",
+        min_items="Minimum number of items per order (0 = no minimum)",
+        clear="Turn off / unset one setting",
+    )
+    @app_commands.choices(
+        clear=[
+            app_commands.Choice(name=label, value=key)
+            for key, label in {
+                "staff_role_id": "Staff role",
+                "ping_role_id": "Order ping role",
+                "ticket_category_id": "Ticket category",
+                "log_channel_id": "Log channel",
+                "payment_info": "Payment info",
+                "min_order_cents": "Minimum order total",
+                "min_order_items": "Minimum items",
+            }.items()
+        ]
     )
     async def shopconfig(
         self,
         interaction: discord.Interaction[ShopBot],
         staff_role: discord.Role | None = None,
+        ping_role: discord.Role | None = None,
         ticket_category: discord.CategoryChannel | None = None,
         log_channel: discord.TextChannel | None = None,
         currency: app_commands.Range[str, 1, 5] | None = None,
         payment_info: app_commands.Range[str, 1, 1000] | None = None,
+        min_order: str | None = None,
+        min_items: app_commands.Range[int, 0, 100_000] | None = None,
+        clear: app_commands.Choice[str] | None = None,
     ) -> None:
         db = self.bot.db
         updates: dict[str, Any] = {}
+        warnings: list[str] = []
         if staff_role:
             updates["staff_role_id"] = staff_role.id
+        if ping_role:
+            if ping_role.is_default():
+                return await interaction.response.send_message(
+                    "❌ Pick a real role, not @everyone.", ephemeral=True
+                )
+            updates["ping_role_id"] = ping_role.id
+            me = interaction.guild.me
+            if not ping_role.mentionable and not me.guild_permissions.mention_everyone:
+                warnings.append(
+                    f"⚠️ I can't ping {ping_role.mention} yet. Either turn on **Allow anyone to @mention "
+                    "this role** in the role's settings, or give me the **Mention @everyone, @here and "
+                    "All Roles** permission."
+                )
         if ticket_category:
             updates["ticket_category_id"] = ticket_category.id
         if log_channel:
@@ -105,21 +141,47 @@ class Admin(commands.Cog):
             updates["currency"] = currency.strip()
         if payment_info:
             updates["payment_info"] = clean_text(payment_info)
+        if min_order is not None:
+            try:
+                updates["min_order_cents"] = parse_price(min_order)
+            except ValueError as e:
+                return await interaction.response.send_message(f"❌ {e}", ephemeral=True)
+        if min_items is not None:
+            updates["min_order_items"] = min_items
+        if clear:
+            updates[clear.value] = 0 if clear.value.startswith("min_") else None
         if updates:
             db.update_settings(interaction.guild_id, **updates)
 
         s = db.get_settings(interaction.guild_id)
+        cur = s["currency"]
+
+        def role(key: str, fallback: str = "Not set") -> str:
+            return f"<@&{s[key]}>" if s[key] else fallback
+
         embed = discord.Embed(title="⚙️ Shop settings", color=discord.Color.blurple())
-        embed.add_field(name="Staff role", value=f"<@&{s['staff_role_id']}>" if s["staff_role_id"] else "Not set")
+        embed.add_field(name="Staff role", value=role("staff_role_id"))
+        embed.add_field(name="Order ping role", value=role("ping_role_id", "Staff role"))
         embed.add_field(
             name="Ticket category", value=f"<#{s['ticket_category_id']}>" if s["ticket_category_id"] else "Not set"
         )
         embed.add_field(name="Log channel", value=f"<#{s['log_channel_id']}>" if s["log_channel_id"] else "Not set")
-        embed.add_field(name="Currency", value=s["currency"])
-        embed.add_field(name="Payment info", value=s["payment_info"] or "Not set", inline=False)
-        await interaction.response.send_message(
-            "✅ Settings saved." if updates else None, embed=embed, ephemeral=True
+        embed.add_field(name="Currency", value=cur)
+        embed.add_field(
+            name="Minimum order",
+            value=" and ".join(
+                part
+                for part in (
+                    format_price(s["min_order_cents"], cur) if s["min_order_cents"] else "",
+                    f"{s['min_order_items']} items" if s["min_order_items"] else "",
+                )
+                if part
+            )
+            or "None",
         )
+        embed.add_field(name="Payment info", value=s["payment_info"] or "Not set", inline=False)
+        content = "\n".join((["✅ Settings saved."] if updates else []) + warnings) or None
+        await interaction.response.send_message(content, embed=embed, ephemeral=True)
 
     # ---------------------------------------------------------------- products
 

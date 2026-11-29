@@ -32,6 +32,10 @@ def is_staff(member: discord.Member, settings: dict[str, Any]) -> bool:
     return role_id is not None and any(r.id == role_id for r in member.roles)
 
 
+def get_role(guild: discord.Guild, role_id: int | None) -> discord.Role | None:
+    return guild.get_role(role_id) if role_id else None
+
+
 async def reply(interaction: discord.Interaction, content: str, **kwargs: Any) -> None:
     """Ephemeral reply that works whether or not we've already responded."""
     if interaction.response.is_done():
@@ -221,7 +225,12 @@ class ShopButton(discord.ui.DynamicItem[discord.ui.Button], template=r"shop:(?P<
 async def show_cart(interaction: discord.Interaction[ShopBot]) -> None:
     db = interaction.client.db
     cart = db.get_cart(interaction.guild_id, interaction.user.id)
-    embed = embeds.cart_embed(cart, db.currency(interaction.guild_id), interaction.user)
+    embed = embeds.cart_embed(
+        cart,
+        db.currency(interaction.guild_id),
+        interaction.user,
+        minimum_note=db.minimum_problem(interaction.guild_id, cart) if cart else None,
+    )
     view = cart_view(bool(cart))
     if view:
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
@@ -256,8 +265,9 @@ async def checkout(interaction: discord.Interaction[ShopBot]) -> None:
 
     db.set_order_channel(order["id"], channel.id)
     currency = settings["currency"]
-    staff_role = guild.get_role(settings["staff_role_id"]) if settings["staff_role_id"] else None
-    pings = member.mention + (f" {staff_role.mention}" if staff_role else "")
+    # Ping the chosen order role, or the staff role if no order role is set.
+    ping_role = get_role(guild, settings["ping_role_id"]) or get_role(guild, settings["staff_role_id"])
+    pings = member.mention + (f" {ping_role.mention}" if ping_role else "")
     await channel.send(
         content=f"{pings} — new order! Staff will be with you shortly.",
         embed=embeds.order_embed(order, currency, settings["payment_info"]),
@@ -286,11 +296,13 @@ async def create_ticket_channel(
             view_channel=True, send_messages=True, embed_links=True, read_message_history=True
         ),
     }
-    staff_role = guild.get_role(settings["staff_role_id"]) if settings["staff_role_id"] else None
-    if staff_role:
-        overwrites[staff_role] = discord.PermissionOverwrite(
-            view_channel=True, send_messages=True, attach_files=True, read_message_history=True
-        )
+    # Staff and the order ping role can see every ticket (a ping is useless if they can't open it).
+    for role_id in (settings["staff_role_id"], settings["ping_role_id"]):
+        role = get_role(guild, role_id)
+        if role:
+            overwrites[role] = discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, attach_files=True, read_message_history=True
+            )
     category = guild.get_channel(settings["ticket_category_id"]) if settings["ticket_category_id"] else None
     if not isinstance(category, discord.CategoryChannel):
         category = None

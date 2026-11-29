@@ -51,7 +51,12 @@ def product_file(product: dict[str, Any]) -> discord.File | None:
     return None
 
 
-def cart_embed(cart: list[dict[str, Any]], currency: str, user: discord.abc.User) -> discord.Embed:
+def cart_embed(
+    cart: list[dict[str, Any]],
+    currency: str,
+    user: discord.abc.User,
+    minimum_note: str | None = None,
+) -> discord.Embed:
     embed = discord.Embed(title="🛒 Your cart", color=discord.Color.blurple())
     embed.set_author(name=user.display_name, icon_url=user.display_avatar.url)
     if not cart:
@@ -68,6 +73,8 @@ def cart_embed(cart: list[dict[str, Any]], currency: str, user: discord.abc.User
         )
     embed.description = _truncate("\n".join(lines), 4000)
     embed.add_field(name="Total", value=f"**{format_price(total, currency)}**")
+    if minimum_note:
+        embed.add_field(name="⚠️ Minimum order", value=minimum_note, inline=False)
     return embed
 
 

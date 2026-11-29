@@ -94,7 +94,7 @@ take up to an hour (right-click your server icon → *Copy Server ID*; needs Dev
 
 | Command | What it does |
 | --- | --- |
-| `/shopconfig` | Set the staff role, ticket category, log channel, currency symbol and payment instructions. Run with no options to see the current settings. |
+| `/shopconfig` | Set the staff role, the role to ping on new orders, ticket category, log channel, currency symbol, payment instructions and minimum order (total and/or number of items). Use `clear` to turn a setting off. Run with no options to see the current settings. |
 | `/product add` | Create a product: name, price, description, image upload (or image URL), optional stock. |
 | `/product edit` | Change any field. Cards already posted update automatically. |
 | `/product delete` | Delete a product and its posted cards. |
@@ -113,6 +113,7 @@ Slash command text can't contain line breaks, so type `\n` in descriptions and p
 
 ```
 /shopconfig staff_role:@Staff ticket_category:Orders payment_info:PayPal: you@example.com\nSend a screenshot after paying
+/shopconfig ping_role:@Sellers min_order:5.00
 /product add name:Meta pvp kit price:1.49 description:blast protection boots image:<upload>
 /product post channel:#shop
 ```

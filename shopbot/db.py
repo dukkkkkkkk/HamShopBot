@@ -7,6 +7,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .money import format_price
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
     guild_id           INTEGER PRIMARY KEY,
@@ -14,7 +16,10 @@ CREATE TABLE IF NOT EXISTS settings (
     ticket_category_id INTEGER,
     log_channel_id     INTEGER,
     currency           TEXT NOT NULL DEFAULT '$',
-    payment_info       TEXT
+    payment_info       TEXT,
+    ping_role_id       INTEGER,
+    min_order_cents    INTEGER NOT NULL DEFAULT 0,
+    min_order_items    INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS products (
@@ -56,7 +61,25 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 """
 
-SETTINGS_FIELDS = {"staff_role_id", "ticket_category_id", "log_channel_id", "currency", "payment_info"}
+SETTINGS_FIELDS = {
+    "staff_role_id",
+    "ticket_category_id",
+    "log_channel_id",
+    "currency",
+    "payment_info",
+    "ping_role_id",
+    "min_order_cents",
+    "min_order_items",
+}
+
+# Columns added after the first release. Existing databases get them on startup.
+MIGRATIONS = {
+    "settings": {
+        "ping_role_id": "INTEGER",
+        "min_order_cents": "INTEGER NOT NULL DEFAULT 0",
+        "min_order_items": "INTEGER NOT NULL DEFAULT 0",
+    },
+}
 PRODUCT_FIELDS = {"name", "description", "price_cents", "image_path", "image_url", "stock"}
 
 
@@ -71,7 +94,15 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.conn.commit()
+
+    def _migrate(self) -> None:
+        for table, columns in MIGRATIONS.items():
+            existing = {row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")}
+            for name, definition in columns.items():
+                if name not in existing:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
     # ---------------------------------------------------------------- settings
 
@@ -86,6 +117,9 @@ class Database:
             "log_channel_id": None,
             "currency": "$",
             "payment_info": None,
+            "ping_role_id": None,
+            "min_order_cents": 0,
+            "min_order_items": 0,
         }
 
     def update_settings(self, guild_id: int, **fields: Any) -> None:
@@ -202,6 +236,25 @@ class Database:
                 "DELETE FROM cart_items WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
             )
 
+    def minimum_problem(self, guild_id: int, cart: list[dict[str, Any]]) -> str | None:
+        """Explain why the cart is below the server's minimum order, or None if it's fine."""
+        settings = self.get_settings(guild_id)
+        currency = settings["currency"]
+        total = self.cart_total(cart)
+        items = sum(i["quantity"] for i in cart)
+        if total < settings["min_order_cents"]:
+            return (
+                f"The minimum order is **{format_price(settings['min_order_cents'], currency)}**. "
+                f"Add **{format_price(settings['min_order_cents'] - total, currency)}** more to check out."
+            )
+        if items < settings["min_order_items"]:
+            missing = settings["min_order_items"] - items
+            return (
+                f"The minimum order is **{settings['min_order_items']} items**. "
+                f"Add **{missing}** more item{'s' if missing != 1 else ''} to check out."
+            )
+        return None
+
     @staticmethod
     def cart_total(cart: list[dict[str, Any]]) -> int:
         return sum(item["price_cents"] * item["quantity"] for item in cart)
@@ -213,6 +266,9 @@ class Database:
         cart = self.get_cart(guild_id, user_id)
         if not cart:
             raise CheckoutError("Your cart is empty.")
+        problem = self.minimum_problem(guild_id, cart)
+        if problem:
+            raise CheckoutError(problem)
         for item in cart:
             if item["stock"] is not None and item["quantity"] > item["stock"]:
                 left = item["stock"]

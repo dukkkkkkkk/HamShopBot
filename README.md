@@ -91,7 +91,7 @@ take up to an hour (right-click your server icon → *Copy Server ID*; needs Dev
 ## Using it
 
 📖 **New here? Read the [user guide](GUIDE.md)**: shop setup step by step, products, handling orders,
-discount codes and troubleshooting.
+discount codes, giveaways and troubleshooting.
 
 ### Admin commands (need *Manage Server*)
 
@@ -106,6 +106,7 @@ discount codes and troubleshooting.
 | `/discount create` | Make a discount code: % or fixed amount off, with optional max uses, minimum order, expiry in days and once-per-customer. |
 | `/discount list` / `/discount delete` | See codes (with how often each was used) or remove one. |
 | `/orders reset` | Delete **all** orders so numbering starts again at #1 (handy after testing). Asks you to confirm, gives back stock and code uses held by pending orders, and can delete the old ticket channels. |
+| `/giveaway start` | Post a timed giveaway with an **Enter** button. Winners are drawn and pinged automatically. Also `/giveaway end`, `reroll`, `cancel` and `list`. |
 
 Slash command text can't contain line breaks, so type `\n` in descriptions and payment info to start a new line.
 
@@ -146,6 +147,7 @@ shopbot/
   cogs/shop.py   /cart
   cogs/discounts.py  /discount commands
   cogs/orders.py     /orders reset
+  cogs/giveaways.py  /giveaway commands and the automatic winner draw
 deploy/
   install.sh     VPS installer (systemd service)
   hamshop        the `hamshop` management command

@@ -27,6 +27,7 @@ class ShopBot(commands.Bot):
         await self.load_extension("shopbot.cogs.shop")
         await self.load_extension("shopbot.cogs.discounts")
         await self.load_extension("shopbot.cogs.orders")
+        await self.load_extension("shopbot.cogs.giveaways")
 
         if self.dev_guild_id:
             guild = discord.Object(id=self.dev_guild_id)

@@ -85,6 +85,29 @@ CREATE TABLE IF NOT EXISTS cart_discounts (
     code     TEXT    NOT NULL,
     PRIMARY KEY (guild_id, user_id)
 );
+
+CREATE TABLE IF NOT EXISTS giveaways (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id         INTEGER NOT NULL,
+    channel_id       INTEGER NOT NULL,
+    message_id       INTEGER,
+    host_id          INTEGER NOT NULL,
+    prize            TEXT    NOT NULL,
+    description      TEXT    NOT NULL DEFAULT '',
+    winner_count     INTEGER NOT NULL,
+    required_role_id INTEGER,
+    ends_at          INTEGER NOT NULL,          -- unix timestamp
+    status           TEXT    NOT NULL DEFAULT 'active',  -- active / ended / cancelled
+    winner_ids       TEXT    NOT NULL DEFAULT '[]',      -- everyone picked, rerolls included
+    image_name       TEXT,                      -- filename of the attached prize picture
+    created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS giveaway_entries (
+    giveaway_id INTEGER NOT NULL REFERENCES giveaways(id) ON DELETE CASCADE,
+    user_id     INTEGER NOT NULL,
+    PRIMARY KEY (giveaway_id, user_id)
+);
 """
 
 SETTINGS_FIELDS = {
@@ -568,3 +591,101 @@ class Database:
                     self._release_code(order)
             self.conn.execute("DELETE FROM orders WHERE guild_id = ?", (guild_id,))
         return orders
+
+    # --------------------------------------------------------------- giveaways
+
+    def create_giveaway(
+        self,
+        guild_id: int,
+        channel_id: int,
+        host_id: int,
+        prize: str,
+        description: str,
+        winner_count: int,
+        ends_at: int,
+        required_role_id: int | None = None,
+        image_name: str | None = None,
+    ) -> int:
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO giveaways (guild_id, channel_id, host_id, prize, description, winner_count,"
+                " ends_at, required_role_id, image_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (guild_id, channel_id, host_id, prize, description, winner_count, ends_at, required_role_id, image_name),
+            )
+        return cur.lastrowid
+
+    def set_giveaway_message(self, giveaway_id: int, message_id: int) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE giveaways SET message_id = ? WHERE id = ?", (message_id, giveaway_id))
+
+    def delete_giveaway(self, giveaway_id: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM giveaways WHERE id = ?", (giveaway_id,))
+
+    def get_giveaway(self, giveaway_id: int) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM giveaways WHERE id = ?", (giveaway_id,)).fetchone()
+        return self._giveaway(row) if row else None
+
+    def list_giveaways(self, guild_id: int, status: str | None = None) -> list[dict[str, Any]]:
+        if status:
+            rows = self.conn.execute(
+                "SELECT * FROM giveaways WHERE guild_id = ? AND status = ? ORDER BY ends_at", (guild_id, status)
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM giveaways WHERE guild_id = ? ORDER BY id DESC", (guild_id,)
+            ).fetchall()
+        return [self._giveaway(r) for r in rows]
+
+    def due_giveaways(self, now: int) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM giveaways WHERE status = 'active' AND ends_at <= ? ORDER BY ends_at", (now,)
+        ).fetchall()
+        return [self._giveaway(r) for r in rows]
+
+    def _giveaway(self, row: sqlite3.Row) -> dict[str, Any]:
+        giveaway = dict(row)
+        giveaway["winner_ids"] = json.loads(giveaway["winner_ids"])
+        giveaway["entries"] = self.conn.execute(
+            "SELECT COUNT(*) FROM giveaway_entries WHERE giveaway_id = ?", (giveaway["id"],)
+        ).fetchone()[0]
+        return giveaway
+
+    def add_entry(self, giveaway_id: int, user_id: int) -> bool:
+        """Enter a user. Returns False if they were already entered."""
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO giveaway_entries (giveaway_id, user_id) VALUES (?, ?)", (giveaway_id, user_id)
+            )
+        return cur.rowcount > 0
+
+    def remove_entry(self, giveaway_id: int, user_id: int) -> bool:
+        with self.conn:
+            cur = self.conn.execute(
+                "DELETE FROM giveaway_entries WHERE giveaway_id = ? AND user_id = ?", (giveaway_id, user_id)
+            )
+        return cur.rowcount > 0
+
+    def entrant_ids(self, giveaway_id: int) -> list[int]:
+        rows = self.conn.execute(
+            "SELECT user_id FROM giveaway_entries WHERE giveaway_id = ?", (giveaway_id,)
+        ).fetchall()
+        return [r["user_id"] for r in rows]
+
+    def finish_giveaway(self, giveaway_id: int, status: str, winner_ids: list[int]) -> bool:
+        """Mark an active giveaway ended/cancelled. False if it already wasn't active (no double draws)."""
+        with self.conn:
+            cur = self.conn.execute(
+                "UPDATE giveaways SET status = ?, winner_ids = ?, ends_at = MIN(ends_at, ?)"
+                " WHERE id = ? AND status = 'active'",
+                (status, json.dumps(winner_ids), int(time.time()), giveaway_id),
+            )
+        return cur.rowcount > 0
+
+    def add_winners(self, giveaway_id: int, new_winner_ids: list[int]) -> None:
+        giveaway = self.get_giveaway(giveaway_id)
+        with self.conn:
+            self.conn.execute(
+                "UPDATE giveaways SET winner_ids = ? WHERE id = ?",
+                (json.dumps(giveaway["winner_ids"] + new_winner_ids), giveaway_id),
+            )

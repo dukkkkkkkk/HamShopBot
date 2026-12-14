@@ -10,10 +10,11 @@ using discount codes. To install the bot on a server first, see the [README](REA
 3. [How customers order](#3-how-customers-order)
 4. [Handling orders (staff)](#4-handling-orders-staff)
 5. [Discount codes](#5-discount-codes)
-6. [Settings reference](#6-settings-reference)
-7. [Testing and resetting](#7-testing-and-resetting)
-8. [Troubleshooting](#8-troubleshooting)
-9. [Managing the bot on your VPS](#9-managing-the-bot-on-your-vps)
+6. [Giveaways](#6-giveaways)
+7. [Settings reference](#7-settings-reference)
+8. [Testing and resetting](#8-testing-and-resetting)
+9. [Troubleshooting](#9-troubleshooting)
+10. [Managing the bot on your VPS](#10-managing-the-bot-on-your-vps)
 
 ---
 
@@ -199,7 +200,49 @@ Manage Server.
 
 ---
 
-## 6. Settings reference
+## 6. Giveaways
+
+### Start one: `/giveaway start`
+
+| Option | Required | Example | Notes |
+|---|---|---|---|
+| `prize` | ✅ | `Meta pvp kit` | What people can win. |
+| `duration` | ✅ | `1d` | `30m`, `2h`, `1d`, `1d12h`, `1 week`… (1 minute to 60 days) |
+| `winners` | | `3` | How many winners to draw. Default 1. |
+| `channel` | | `#giveaways` | Where to post it. Defaults to the channel you're in. |
+| `description` | | `Ends Friday!` | Extra text. Use `\n` for new lines. |
+| `required_role` | | `@Member` | Only people with this role can enter. |
+| `ping` | | `@Giveaways` | Pings this role (or `@everyone`) when it starts. |
+| `image` | | *(upload)* | A picture of the prize. |
+
+```
+/giveaway start prize:Meta pvp kit duration:1d winners:2 channel:#giveaways ping:@Giveaways image:(upload)
+```
+
+### What happens
+
+1. The bot posts the giveaway with an **🎉 Enter** button and a live countdown.
+2. People click **Enter** to join. Clicking again lets them **leave**. The entry count on the post updates every few seconds.
+3. When time runs out, the bot **draws random winners automatically**, pings them in the channel, and marks the post as ended.
+4. Winners are told to contact staff to claim the prize. You hand it over yourself, for example with a 100%-off discount code.
+
+Giveaways keep running if the bot restarts. One that was due to end while the bot was offline ends as soon as it's back.
+
+### Managing giveaways
+
+| Command | What it does |
+|---|---|
+| `/giveaway list` | Running giveaways, with entries, end times and links |
+| `/giveaway end` | End one **now** and draw the winners |
+| `/giveaway reroll` | Draw new winner(s) for an ended giveaway, e.g. if a winner doesn't respond. Never picks someone who already won it. |
+| `/giveaway cancel` | Stop one without picking a winner |
+
+> **Tip:** to give a winner their prize through the shop, make a one-use code
+> (`/discount create code:WINNER123 type:Percentage amount:100 max_uses:1`) and send it to them.
+
+---
+
+## 7. Settings reference
 
 Everything is set with `/shopconfig`. Run it with no options to see your current settings.
 
@@ -228,7 +271,7 @@ Examples:
 
 ---
 
-## 7. Testing and resetting
+## 8. Testing and resetting
 
 To try the whole flow yourself:
 
@@ -250,14 +293,14 @@ When you're done testing, run:
 
 ---
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Problem | Fix |
 |---|---|
 | Slash commands don't show up | Wait up to an hour after the first start, or set `DEV_GUILD_ID` so they appear instantly (see README). Restarting Discord (Ctrl+R) also helps. |
 | "I couldn't create your order channel" | Give the bot **Manage Channels**, and make sure it can see the orders category. |
 | Order channels fail only when a category is set | The bot needs to see that category and have **Manage Channels** in it. Open the category's permissions and give the bot's role *View Channel* and *Manage Channels*. |
-| The role ping doesn't notify anyone | See the ping tip in [Settings reference](#6-settings-reference). |
+| The role ping doesn't notify anyone | See the ping tip in [Settings reference](#7-settings-reference). |
 | Buttons say "This interaction failed" | The bot is offline. Check it with `hamshop status` / `hamshop logs`. |
 | "Only staff can do that" | Give that person the staff role set in `/shopconfig`. |
 | A product card shows no picture | The image link stopped working. Upload the picture instead with `/product edit … image:`. |
@@ -265,7 +308,7 @@ When you're done testing, run:
 
 ---
 
-## 9. Managing the bot on your VPS
+## 10. Managing the bot on your VPS
 
 If you installed with the one-command installer, SSH into your server and use:
 
